@@ -1,0 +1,2 @@
+# Consignes
+Lire PROJECT.md et STATUS.md avant intervention, DECISIONS.md et ROADMAP.md selon besoin. Lire seulement les modules utiles; éviter avatars.mjs sauf tâche graphique ciblée. Préserver les règles validées, les salons et les données. Tester les modifications avant publication. Ne jamais modifier les autres Workers ou dépôts. Mettre à jour STATUS.md et les décisions pertinentes après chaque chantier. Réponses françaises sans code sauf demande explicite.
