@@ -67,6 +67,7 @@ export function newRoom() {
     history: [],
     roundReady: [],
     botSpeed: 'normal',
+    botAdapt: 0,
   };
 }
 
@@ -80,6 +81,15 @@ function start(s) {
   s.plan = null;
   s.drawSource = null;
   s.roundReady = [];
+  // Re-shuffle play styles for unlocked bots every round so no character ever has a fixed style.
+  const unlockedBots = s.players.filter((p) => p.bot && !p.botLevelLocked);
+  if (unlockedBots.length) {
+    const pool = [];
+    while (pool.length < unlockedBots.length) pool.push(...shuffle(BOT_LEVELS.slice()));
+    unlockedBots.forEach((p, idx) => {
+      p.botLevel = pool[idx];
+    });
+  }
   s.players.forEach((p) => {
     p.hand = s.deck.splice(s.ruleVersion >= 2 ? -5 : -4);
     p.drawn = null;
@@ -230,23 +240,56 @@ const reactions = ['👍', '😂', '😱', '😎', '😤', '👏', '🤔', '❤�
 function pickBotAvatar(s) {
   const used = new Set(s.players.map((p) => p.avatar));
   const families = ['zeros', 'crew', 'champions', 'elements', 'heros'];
-  for (let i = 0; i < 20; i++) {
-    for (const fam of families) {
+  const all = [];
+  for (const fam of families) {
+    for (let i = 0; i < 20; i++) {
       const id = `${fam}-${i}`;
-      if (!used.has(id)) return id;
+      if (!used.has(id)) all.push(id);
     }
   }
+  if (all.length) return all[random(all.length)];
   return 'crew-' + (s.players.length % 20);
 }
 
 function pickBotName(s) {
   const used = new Set(s.players.map((p) => p.name.toLowerCase()));
-  for (const name of BOT_ROSTER) {
-    if (!used.has(name.toLowerCase())) return name;
-  }
+  const avail = BOT_ROSTER.filter((name) => !used.has(name.toLowerCase()));
+  if (avail.length) return avail[random(avail.length)];
   let n = 1;
   while (used.has(`bot ${n}`)) n++;
   return `Bot ${n}`;
+}
+
+function pickBotLevel(s) {
+  const counts = new Map(BOT_LEVELS.map((lvl) => [lvl, 0]));
+  for (const p of s.players) {
+    if (p.bot && counts.has(p.botLevel)) counts.set(p.botLevel, counts.get(p.botLevel) + 1);
+  }
+  const minCount = Math.min(...counts.values());
+  const candidates = BOT_LEVELS.filter((lvl) => counts.get(lvl) === minCount);
+  return candidates[random(candidates.length)];
+}
+
+function clampAdapt(n, lo = -2, hi = 2) {
+  return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : 0;
+}
+
+function computeBotAdapt(s, botIndex) {
+  const bot = s.players[botIndex];
+  const base = clampAdapt(Number(s.botAdapt || 0), -2, 2);
+  const humanScores = s.players.filter((p) => !p.bot).map((p) => p.score);
+  if (!humanScores.length || !bot) return base;
+  const minHuman = Math.min(...humanScores);
+  const maxHuman = Math.max(...humanScores);
+  let delta = 0;
+  // Leading bot softens slightly so comebacks stay possible (never cheats on cards).
+  if (minHuman - bot.score >= 30) delta -= 1.6;
+  else if (minHuman - bot.score >= 15) delta -= 0.9;
+  // If a human is clearly struggling far behind, give a small breather.
+  if (maxHuman - bot.score >= 25) delta -= 0.6;
+  // If a human is clearly ahead, bots play a touch sharper to keep tension.
+  if (bot.score - minHuman >= 20) delta += 0.8;
+  return clampAdapt(base + delta, -2.5, 1.5);
 }
 
 export function action(s, a) {
@@ -265,6 +308,9 @@ export function action(s, a) {
     const t = crypto.randomUUID() + crypto.randomUUID();
     if (a.avatar !== undefined && (typeof a.avatar !== 'string' || !AVATAR_RE.test(a.avatar))) {
       fail('Personnage invalide.');
+    }
+    if (s.players.length === 0 && a.adapt !== undefined) {
+      s.botAdapt = Math.round(clampAdapt(Number(a.adapt), -2, 2));
     }
     s.players.push({
       name: a.name.trim(),
@@ -304,7 +350,8 @@ export function action(s, a) {
     if (i !== 0) fail('Seul l’hôte peut ajouter un bot.');
     if (s.phase !== 'lobby') fail('Les bots s’ajoutent dans le salon.');
     if (s.players.length >= 6) fail('Salon complet.');
-    const level = a.level === undefined ? 'clever' : a.level;
+    const explicit = a.level !== undefined && a.level !== 'random';
+    const level = explicit ? a.level : pickBotLevel(s);
     if (!BOT_LEVELS.includes(level)) fail('Niveau de bot invalide.');
     const botPlayer = {
       name: pickBotName(s),
@@ -315,6 +362,7 @@ export function action(s, a) {
       avatar: pickBotAvatar(s),
       bot: true,
       botLevel: level,
+      botLevelLocked: explicit,
       botStatus: null,
     };
     s.players.push(botPlayer);
@@ -370,6 +418,12 @@ export function action(s, a) {
       fail('Seul l’hôte peut relancer une partie terminée.');
     }
     if (a.version !== s.version) fail('La partie a évolué. Réessaie.');
+    const humans = s.players.filter((p) => !p.bot);
+    if (humans.length && s.players.some((p) => p.bot)) {
+      const bestScore = Math.min(...s.players.map((p) => p.score));
+      const humanWon = humans.some((p) => p.score === bestScore);
+      s.botAdapt = Math.round(clampAdapt((s.botAdapt || 0) + (humanWon ? 1 : -1), -2, 2));
+    }
     s.players.forEach((p) => {
       p.score = 0;
     });
@@ -604,28 +658,39 @@ function enumerateValidCombos(hand) {
 export function chooseBotSelect(s, botIndex, rng = Math.random) {
   const p = s.players[botIndex];
   const level = p.botLevel || 'clever';
+  const adapt = computeBotAdapt(s, botIndex);
   const total = sum(p.hand);
   const canClose = s.phase === 'play' && s.turn === botIndex && s.phaseTurn === 'select' && s.closer === null && total <= closeLimit(s);
 
   if (canClose) {
-    if (level === 'relaxed') {
-      if (total <= 5 || (total <= 7 && rng() < 0.65) || (total <= 9 && s.moves >= 8 && rng() < 0.45)) {
-        return { type: 'close' };
-      }
-    } else if (level === 'clever') {
-      if (total <= 6 || (total <= 8 && s.moves >= 5) || (total <= 9 && s.moves >= 9)) {
-        return { type: 'close' };
-      }
-    } else {
-      const oppPressure = s.moves / Math.max(1, s.players.length);
-      if (total <= 4 || (total <= 6 && oppPressure >= 1.5) || (total <= 8 && oppPressure >= 2.5) || (total === 9 && oppPressure >= 4)) {
-        return { type: 'close' };
+    // Occasional hesitant or bold close when balancing favors comebacks (never cheats on hands).
+    if (adapt <= -1.2 && total <= 8 && s.moves >= 4 && rng() < 0.28) {
+      return { type: 'close' };
+    }
+    const skipEasyClose = adapt <= -0.6 && total <= 5 && rng() < 0.22;
+    if (!skipEasyClose) {
+      if (level === 'relaxed') {
+        if (total <= 5 || (total <= 7 && rng() < 0.65) || (total <= 9 && s.moves >= 8 && rng() < 0.45)) {
+          return { type: 'close' };
+        }
+      } else if (level === 'clever') {
+        if (total <= 6 || (total <= 8 && s.moves >= 5) || (total <= 9 && s.moves >= 9)) {
+          return { type: 'close' };
+        }
+      } else {
+        const oppPressure = s.moves / Math.max(1, s.players.length);
+        if (total <= 4 || (total <= 6 && oppPressure >= 1.5) || (total <= 8 && oppPressure >= 2.5) || (total === 9 && oppPressure >= 4)) {
+          return { type: 'close' };
+        }
       }
     }
   }
 
   const top = s.discard.length ? s.discard.at(-1) : null;
   const combos = enumerateValidCombos(p.hand);
+
+  const baseNoise = level === 'relaxed' ? 2.4 : level === 'clever' ? 0.35 : 0;
+  const noiseAmp = Math.max(0, baseNoise + (adapt < 0 ? -adapt * 1.15 : -adapt * 0.25));
 
   let best = null;
   for (const indices of combos) {
@@ -635,25 +700,24 @@ export function chooseBotSelect(s, botIndex, rng = Math.random) {
     const remSum = sum(remaining);
 
     // Choose whether taking discard is better than deck (~5.8 average card in 54-card deck).
+    // Never pick up high discard cards (>= 7) just because droppedSum is large.
     let takeDiscard = false;
     if (top !== null) {
+      const makesPair = remaining.includes(top);
       if (level === 'relaxed') {
         takeDiscard = top <= 3 || (top <= 4 && droppedSum >= 8 && rng() < 0.5);
       } else if (level === 'clever') {
-        const makesPair = remaining.includes(top);
-        takeDiscard = top <= 4 || (makesPair && top <= 6) || top + 1.5 < droppedSum;
+        takeDiscard = top <= 4 || (makesPair && top <= 6) || (top <= 5 && top + 1.5 < droppedSum);
       } else {
-        const makesPair = remaining.includes(top);
-        const topVal = top;
         const deckExp = 5.8 - (dropped.at(-1) >= 1 && dropped.at(-1) <= 13 ? 0.45 : 0.15);
-        takeDiscard = topVal <= 3 || (makesPair && topVal <= 7 && droppedSum >= topVal) || topVal < deckExp - 1.1;
+        takeDiscard = top <= 3 || (makesPair && top <= 6 && droppedSum >= top) || (top <= 4 && top < deckExp - 1.1);
       }
     }
 
     const expectedDrawn = takeDiscard ? top : level === 'strategist' ? 5.6 : 5.8;
     let score = -(remSum + expectedDrawn);
 
-    // Tie-break: strategist prefers discarding high card last or keeping 0s and pairs.
+    // Tie-break: strategist prefers keeping 0s and pairs.
     if (level === 'strategist') {
       const remCounts = new Map();
       remaining.forEach((v) => remCounts.set(v, (remCounts.get(v) || 0) + 1));
@@ -661,8 +725,9 @@ export function chooseBotSelect(s, botIndex, rng = Math.random) {
         if (c >= 2) score += c * 0.7;
       }
       if (dropped.includes(0) && remSum > 0) score -= 2.5;
-    } else if (level === 'relaxed') {
-      score += rng() * 2.4;
+    }
+    if (noiseAmp > 0) {
+      score += rng() * noiseAmp;
     }
 
     if (!best || score > best.score) {
@@ -679,9 +744,12 @@ export function chooseBotSelect(s, botIndex, rng = Math.random) {
 export function chooseBotPose(s, botIndex, rng = Math.random) {
   const p = s.players[botIndex];
   const level = p.botLevel || 'clever';
+  const adapt = computeBotAdapt(s, botIndex);
   const lastChosenVal = Array.isArray(s.plan) && s.plan.length ? p.hand[s.plan.at(-1)] : null;
   const canBonus = s.drawSource === 'deck' && p.drawn !== null && p.drawn === lastChosenVal;
-  const bonus = canBonus && (level !== 'relaxed' || rng() < 0.75);
+  const baseChance = level === 'relaxed' ? 0.75 : 1;
+  const bonusChance = adapt < 0 ? Math.max(0.55, baseChance + adapt * 0.12) : baseChance;
+  const bonus = canBonus && (bonusChance >= 1 || rng() < bonusChance);
   return { type: 'pose', bonus };
 }
 

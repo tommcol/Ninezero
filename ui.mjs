@@ -874,11 +874,6 @@ body.playing #share{display:none}
           <button type="button" class="seg-btn" data-bots="5">5</button>
         </div>
       </div>
-      <div class="seg-group" id="quick-level-group" role="group" aria-label="Niveau des bots">
-        <button type="button" class="seg-btn" data-level="relaxed">Décontracté</button>
-        <button type="button" class="seg-btn active" data-level="clever">Malin</button>
-        <button type="button" class="seg-btn" data-level="strategist">Stratège</button>
-      </div>
       <button id="quick-play" type="button" class="solo-cta">Jouer contre les bots</button>
     </div>
 
@@ -943,7 +938,7 @@ body.playing #share{display:none}
 <script>
 const $=id=>document.getElementById(id),
 E=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let session=null,state=null,busy=false,polling=false,timer=null,selected=[],selectionVersion=-1,botLevel='clever';
+let session=null,state=null,busy=false,polling=false,timer=null,selected=[],selectionVersion=-1;
 
 const CATALOG=[
   {"id":"zeros","title":"Les Zéros","names":["Le Patron","La Maligne","Le Barjo","Le Génie","Le Zen","Le Poissard","La Tornade","Le Grincheux","Le Bluffeur","Mister Zéro","La Star","Le Sportif","La Geek","Le Gourmand","L’Artiste","Le Bricolo","La Chanceuse","Le Détective","Le Voyageur","Le Casse-cou"]},
@@ -997,7 +992,8 @@ function beep(kind){
 $('sound-toggle').onclick=()=>{soundOn=!soundOn;try{localStorage.setItem('capzero.sound',soundOn?'1':'0')}catch{};paintSoundBtn();if(soundOn)beep('select')};
 paintSoundBtn();
 
-let quickBots=3,quickLevel='clever';
+let quickBots=3,botAdapt=0;
+try{const sv=Number(localStorage.getItem('capzero.adapt'));if(Number.isFinite(sv))botAdapt=Math.max(-2,Math.min(2,Math.round(sv)))}catch{}
 let chosenAvatar='zeros-0',family='zeros',reactionTimer=null,lastSent=0;
 try{const savedName=localStorage.getItem('capzero.name');if(savedName&&$('name'))$('name').value=savedName}catch{}
 try{
@@ -1045,12 +1041,6 @@ if($('quick-bots-group'))$('quick-bots-group').addEventListener('click',e=>{
   const b=e.target.closest('[data-bots]');if(!b)return;
   quickBots=Number(b.dataset.bots);
   for(const btn of $('quick-bots-group').querySelectorAll('[data-bots]'))btn.classList.toggle('active',btn===b);
-  beep('select');
-});
-if($('quick-level-group'))$('quick-level-group').addEventListener('click',e=>{
-  const b=e.target.closest('[data-level]');if(!b)return;
-  quickLevel=b.dataset.level;
-  for(const btn of $('quick-level-group').querySelectorAll('[data-level]'))btn.classList.toggle('active',btn===b);
   beep('select');
 });
 updatePicker();
@@ -1114,7 +1104,9 @@ async function enter(type){
   if(busy)return;
   pending(true);error('');
   try{
-    const r=await request(type,{name:$('name').value.trim(),avatar:chosenAvatar,code:$('code').value.trim().toUpperCase()});
+    const payload={name:$('name').value.trim(),avatar:chosenAvatar,code:$('code').value.trim().toUpperCase()};
+    if(type==='create')payload.adapt=botAdapt;
+    const r=await request(type,payload);
     if(r.error)throw Error(r.error);
     session={code:r.code||$('code').value.trim().toUpperCase(),token:r.token};
     save();state=r.state;show();connect();schedule();
@@ -1288,7 +1280,7 @@ function renderScoreList(s,ranked,opts={}){
       ?(p.ready?'<span class="tag tag-ready">Prêt</span>':'<span class="tag tag-waiting">En attente</span>')
       :'';
     const sub=isLobby
-      ?(p.bot?'Niveau '+(BOT_LABELS[p.botLevel]||'Malin'):(p.index===0?'Hôte':'Joueur'))
+      ?(p.bot?'Bot · style aléatoire':(p.index===0?'Hôte':'Joueur'))
       :'#'+rankNum;
     const removeBtn=isLobby&&s.host&&p.bot
       ?'<button type="button" class="danger small" data-action="remove-bot" data-index="'+p.index+'">Retirer</button>'
@@ -1433,12 +1425,7 @@ function show(){
       :'';
     const botControls=s.host
       ?'<div class="bot-bar">'+
-        '<select id="bot-level" aria-label="Niveau du bot">'+
-          '<option value="relaxed"'+(botLevel==='relaxed'?' selected':'')+'>Bot Décontracté</option>'+
-          '<option value="clever"'+(botLevel==='clever'?' selected':'')+'>Bot Malin</option>'+
-          '<option value="strategist"'+(botLevel==='strategist'?' selected':'')+'>Bot Stratège</option>'+
-        '</select>'+
-        '<button type="button" class="secondary" data-action="add-bot" '+(s.players.length>=6?'disabled':'')+'>Ajouter un bot</button>'+
+        '<button type="button" class="secondary wide" data-action="add-bot" '+(s.players.length>=6?'disabled':'')+'>Ajouter un bot (style aléatoire)</button>'+
       '</div>'+speedControls
       :'';
     html='<div class="panel">'+
@@ -1498,6 +1485,14 @@ function show(){
     if(prevPhase==='play'){
       const last=s.history.at(-1);
       beep(last&&last.won&&last.closerIndex===s.you?'win':(last&&!last.auto&&!last.won&&last.closerIndex===s.you?'fail':'pose'));
+      if(s.phase==='finished'&&s.players.some(p=>p.bot)){
+        const bestScore=ranked[0]?.score;
+        const own=s.players[s.you];
+        if(own&&bestScore!==undefined){
+          botAdapt=Math.max(-2,Math.min(2,botAdapt+(own.score===bestScore?1:-1)));
+          try{localStorage.setItem('capzero.adapt',String(botAdapt))}catch{}
+        }
+      }
     }
     html=renderEndScreen(s,ranked);
   }
@@ -1530,7 +1525,6 @@ function refreshSelection(){
 }
 
 $('board').addEventListener('change',e=>{
-  if(e.target?.id==='bot-level')botLevel=e.target.value;
   if(e.target?.id==='bot-speed')play('set-bot-speed',{speed:e.target.value});
 });
 $('board').addEventListener('click',e=>{
@@ -1548,7 +1542,7 @@ $('board').addEventListener('click',e=>{
   }
   if(b.dataset.action==='draw')beep('draw');
   if(b.dataset.action==='pose'||b.dataset.action==='bonus')beep('pose');
-  if(b.dataset.action==='add-bot'){data.level=$('bot-level')?.value||botLevel;play('add-bot',data);return}
+  if(b.dataset.action==='add-bot'){play('add-bot',data);return}
   if(b.dataset.action==='remove-bot'){data.index=Number(b.dataset.index);play('remove-bot',data);return}
   if(b.dataset.action==='pose'||b.dataset.action==='bonus'||(b.dataset.action==='draw'&&state.ruleVersion>=4))data.indices=selected.slice();
   if(b.dataset.action==='bonus'){data.bonus=true;play('pose',data);return}
@@ -1561,16 +1555,15 @@ async function quickPlay(){
   if(busy)return;
   pending(true);error('');
   const count=Math.min(5,Math.max(1,Number(quickBots)||3));
-  const level=quickLevel||'clever';
   const name=$('name').value.trim()||'Thomas';
   try{
-    const created=await request('create',{name,avatar:chosenAvatar});
+    const created=await request('create',{name,avatar:chosenAvatar,adapt:botAdapt});
     if(created.error)throw Error(created.error);
     session={code:created.code,token:created.token};
     save();
     let cur=created.state;
     for(let i=0;i<count;i++){
-      const add=await request('add-bot',{version:cur.version,level});
+      const add=await request('add-bot',{version:cur.version});
       if(add.error)throw Error(add.error);
       cur=add.state;
     }
