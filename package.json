@@ -1,0 +1,19 @@
+{
+  "name": "ninezero-cap-zero",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Ninezero (Cap Zéro) — Jeu de cartes en ligne adapté depuis Cloudflare Workers vers Node.js.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "node server.mjs",
+    "start": "node server.mjs",
+    "build": "node --check server.mjs && node --check game.mjs && node --check ui.mjs && node --check worker.mjs",
+    "lint": "node --check server.mjs && node --check game.mjs && node --check ui.mjs && node --check worker.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.23.4"
+  }
+}
