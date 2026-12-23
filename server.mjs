@@ -113,7 +113,7 @@ function scheduleBotTurn(roomCode, entry) {
   }
   const expectedVersion = s.version;
 
-  const delay = botDelay(phaseTurn);
+  const delay = botDelay(phaseTurn, Math.random, s.botSpeed || 'normal');
   entry.botTimer = setTimeout(() => {
     entry.botTimer = null;
     const liveEntry = getLiveRoom(roomCode);

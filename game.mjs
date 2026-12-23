@@ -10,6 +10,16 @@ export const BOT_DELAYS = {
   select: [1500, 2500],
   pose: [1100, 1450],
 };
+export const BOT_SPEEDS = {
+  slow: 1.35,
+  normal: 1,
+  fast: 0.55,
+};
+export const BOT_SPEED_LABELS = {
+  slow: 'Détente',
+  normal: 'Normal',
+  fast: 'Rapide',
+};
 
 const closeLimit = (s) => (s.ruleVersion >= 6 ? 9 : CAP);
 const fail = (msg) => {
@@ -34,9 +44,10 @@ function shuffle(a) {
   return a;
 }
 
-export function botDelay(phaseTurn, rng = Math.random) {
+export function botDelay(phaseTurn, rng = Math.random, speed = 'normal') {
   const [min, max] = phaseTurn === 'confirm' ? BOT_DELAYS.pose : BOT_DELAYS.select;
-  return Math.round(min + rng() * (max - min));
+  const mult = BOT_SPEEDS[speed] || 1;
+  return Math.round((min + rng() * (max - min)) * mult);
 }
 
 export function makeDeck(version) {
@@ -55,6 +66,7 @@ export function newRoom() {
     updated: Date.now(),
     history: [],
     roundReady: [],
+    botSpeed: 'normal',
   };
 }
 
@@ -328,6 +340,13 @@ export function action(s, a) {
     return {};
   }
 
+  if (type === 'set-bot-speed') {
+    if (i !== 0) fail('Seul l’hôte peut régler la vitesse des bots.');
+    if (!Object.prototype.hasOwnProperty.call(BOT_SPEEDS, a.speed)) fail('Vitesse invalide.');
+    s.botSpeed = a.speed;
+    return {};
+  }
+
   if (type === 'ready') {
     if (s.phase !== 'roundEnd') fail('Action disponible uniquement en fin de manche.');
     if (s.players[i].bot) fail('Un bot est déjà prêt.');
@@ -414,6 +433,21 @@ export function action(s, a) {
       p.drawn = drawn;
       s.phaseTurn = 'confirm';
       s.message = 'À ' + p.name + ' de confirmer sa pose.';
+      return {};
+    }
+    if (type === 'cancel-draw') {
+      if (s.phaseTurn !== 'confirm' || !Array.isArray(s.plan) || p.drawn === null) {
+        fail('Aucune pioche à annuler.');
+      }
+      if (s.drawSource !== 'discard') {
+        fail('Impossible d’annuler après avoir vu la pioche cachée.');
+      }
+      s.discard.push(p.drawn);
+      p.drawn = null;
+      s.plan = null;
+      s.drawSource = null;
+      s.phaseTurn = 'select';
+      s.message = 'À ' + p.name + ' de jouer.';
       return {};
     }
     if (type === 'pose') {
@@ -677,6 +711,7 @@ export function view(s, token) {
       ready: q.bot ? true : Array.isArray(s.roundReady) && s.roundReady.includes(j),
     })),
     roundReady: Array.isArray(s.roundReady) ? s.roundReady.slice() : [],
+    botSpeed: BOT_SPEEDS[s.botSpeed] ? s.botSpeed : 'normal',
     reaction: s.reaction || null,
     hand: p.hand,
     drawn: p.drawn,
